@@ -5,6 +5,7 @@ from fastapi import FastAPI
 
 from app.core.config import settings
 from app.core.database import engine
+from app.routers.ai import router as ai_router
 from app.routers.assignments import router as assignments_router
 from app.routers.attempts import router as attempts_router
 from app.routers.auth import router as auth_router
@@ -54,3 +55,6 @@ app.include_router(attempts_router)
 # Тапсырмалар мен жұмыстарды бағалау (Assignments & Submissions)
 app.include_router(assignments_router)
 app.include_router(submissions_router)
+
+# Жергілікті AI көмекшісі (Ollama LLM)
+app.include_router(ai_router)
