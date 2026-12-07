@@ -2,11 +2,8 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import StreamingResponse
-from sqlalchemy.orm import Session
 
-from app.core.database import get_db
-from app.core.dependencies import require_roles
-from app.llm import OllamaClient, get_ollama_client
+from app.core.deps import get_ai_service, require_role
 from app.models.user import User
 from app.schemas.ai import (
     AIHealthRead,
@@ -18,14 +15,6 @@ from app.schemas.ai import (
 from app.services.ai_service import AIService
 
 router = APIRouter(prefix="/api/v1/ai", tags=["ai"])
-
-
-def get_ai_service(
-    db: Session = Depends(get_db),
-    llm: OllamaClient = Depends(get_ollama_client),
-) -> AIService:
-    """AIService данасын DI арқылы құру."""
-    return AIService(db=db, llm=llm)
 
 
 @router.get(
@@ -44,7 +33,7 @@ def ai_health(service: AIService = Depends(get_ai_service)) -> AIHealthRead:
 )
 def create_ai_hint(
     payload: AIHintRequest,
-    current_user: User = Depends(require_roles("student")),
+    current_user: User = Depends(require_role("student")),
     service: AIService = Depends(get_ai_service),
 ) -> AIHintRead:
     hint = service.create_hint(payload, current_user=current_user)
@@ -57,7 +46,7 @@ def create_ai_hint(
 )
 def stream_ai_hint(
     payload: AIHintRequest,
-    current_user: User = Depends(require_roles("student")),
+    current_user: User = Depends(require_role("student")),
     service: AIService = Depends(get_ai_service),
 ) -> StreamingResponse:
     event_stream = service.stream_hint(payload, current_user=current_user)
@@ -75,7 +64,7 @@ def list_my_ai_hints(
     ),
     offset: int = Query(default=0, ge=0),
     limit: int = Query(default=50, ge=1, le=100),
-    current_user: User = Depends(require_roles("student")),
+    current_user: User = Depends(require_role("student")),
     service: AIService = Depends(get_ai_service),
 ) -> list[AIHintRead]:
     hints = service.list_my_hints(
@@ -94,7 +83,7 @@ def list_my_ai_hints(
 )
 def generate_questions(
     payload: QuestionGenerateRequest,
-    _current_user: User = Depends(require_roles("teacher", "admin")),
+    _current_user: User = Depends(require_role("teacher", "admin")),
     service: AIService = Depends(get_ai_service),
 ) -> QuestionGenerateResponse:
     return service.generate_questions(payload)

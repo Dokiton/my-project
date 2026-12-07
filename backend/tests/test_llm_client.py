@@ -10,6 +10,7 @@ from app.llm import (
     OllamaModelError,
     OllamaUnavailableError,
 )
+from app.schemas.ai import LLMQuestionsPayload
 
 
 def test_llm_client_chat_sends_format_and_timeout() -> None:
@@ -40,6 +41,12 @@ def test_llm_client_chat_sends_format_and_timeout() -> None:
     assert sent_url == "http://localhost:11434/api/chat"
     assert sent_body["model"] == "qwen2.5:3b"
     assert sent_body["format"] == "json"
+
+    schema = LLMQuestionsPayload.model_json_schema()
+    with patch("app.llm.client.httpx.Client") as client_cls:
+        client_cls.return_value.__enter__.return_value = mock_http
+        llm.generate_json([{"role": "user", "content": "Сұрақ"}], schema)
+    assert mock_http.post.call_args.kwargs["json"]["format"] == schema
 
 
 def test_llm_client_maps_timeout_and_http_errors_to_llm_error() -> None:

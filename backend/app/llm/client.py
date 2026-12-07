@@ -118,6 +118,22 @@ class OllamaClient:
             raise OllamaModelError("Ollama бос жауап қайтарды")
         return content
 
+    def generate_json(
+        self,
+        messages: list[dict[str, str]],
+        json_schema: dict[str, Any],
+        *,
+        temperature: float = 0.4,
+        max_tokens: int = 1024,
+    ) -> str:
+        """Берілген JSON Schema негізінде құрылымдалған JSON жауап алу."""
+        return self.chat(
+            messages,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            response_format=json_schema,
+        )
+
     def stream_chat(
         self,
         messages: list[dict[str, str]],
@@ -215,6 +231,21 @@ class FakeLLMClient(OllamaClient):
             raise self.error
         return self.chat_reply
 
+    def generate_json(
+        self,
+        messages: list[dict[str, str]],
+        json_schema: dict[str, Any],
+        *,
+        temperature: float = 0.4,
+        max_tokens: int = 1024,
+    ) -> str:
+        return self.chat(
+            messages,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            response_format=json_schema,
+        )
+
     def stream_chat(
         self,
         messages: list[dict[str, str]],
@@ -238,3 +269,6 @@ def get_ollama_client() -> OllamaClient:
         model=settings.OLLAMA_MODEL,
         timeout=settings.OLLAMA_TIMEOUT_SECONDS,
     )
+
+
+get_llm_client = get_ollama_client
