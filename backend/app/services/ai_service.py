@@ -8,10 +8,13 @@ from typing import cast
 from uuid import UUID
 
 from fastapi import HTTPException, status
+from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from app.llm import (
     PROMPT_VERSION,
+    QUESTION_GENERATION_SYSTEM_PROMPT,
+    LLMError,
     OllamaClient,
     OllamaModelError,
     OllamaUnavailableError,
@@ -28,12 +31,41 @@ from app.schemas.ai import (
     AIHintRequest,
     GeneratedQuestion,
     LanguageCode,
+    LLMQuestionsPayload,
     QuestionGenerateRequest,
     QuestionGenerateResponse,
 )
 
 logger = logging.getLogger(__name__)
+SYSTEM_PROMPT = QUESTION_GENERATION_SYSTEM_PROMPT
 _UNAVAILABLE_DETAIL = "ЖИ көмекшісі уақытша қолжетімсіз"
+_FALLBACK_WARNING_KZ = (
+    "Жергілікті LLM қолжетімсіз немесе жарамсыз формат қайтарды; "
+    "мәтін негізінде резервтік дайындама жасалды."
+)
+_FALLBACK_WARNING_RU = (
+    "Локальная LLM недоступна или вернула невалидный формат; "
+    "сформирована резервная заготовка по тексту."
+)
+_FALLBACK_WARNING_EN = (
+    "Local LLM was unavailable or returned invalid output; "
+    "rule-based fallback questions were generated."
+)
+
+
+def build_prompt(
+    req: QuestionGenerateRequest,
+    *,
+    assignment_title: str | None = None,
+) -> list[dict[str, str]]:
+    """Пайдаланушы мәтінін <<< >>> ішіне орап, LLM промптын құру."""
+    return build_question_generation_messages(
+        req.lesson_text,
+        count=req.count,
+        language=req.language,
+        question_type=req.question_type,
+        assignment_title=assignment_title,
+    )
 
 
 class AIService:
@@ -95,11 +127,21 @@ class AIService:
         try:
             answer = self.llm.chat(messages, temperature=0.3)
         except OllamaUnavailableError as exc:
+            logger.warning(
+                "AI hint failed reason=%s prompt_version=%s",
+                type(exc).__name__,
+                PROMPT_VERSION,
+            )
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail=_UNAVAILABLE_DETAIL,
             ) from exc
         except OllamaModelError as exc:
+            logger.warning(
+                "AI hint model error reason=%s prompt_version=%s",
+                type(exc).__name__,
+                PROMPT_VERSION,
+            )
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail=str(exc),
@@ -191,17 +233,14 @@ class AIService:
     def generate_questions(
         self, data: QuestionGenerateRequest
     ) -> QuestionGenerateResponse:
-        """Сабақ материалы негізінде AI арқылы сұрақтар үлгісін жасау."""
+        """Сабақ материалынан сұрақтар жасау (қате болса — fallback + warning)."""
         assignment = self._get_assignment_or_404(data.assignment_id)
         resolved_language = cast(
             LanguageCode,
             data.language or detect_prompt_language(data.lesson_text),
         )
-        messages = build_question_generation_messages(
-            data.lesson_text,
-            count=data.count,
-            language=resolved_language,
-            question_type=data.question_type,
+        messages = build_prompt(
+            data,
             assignment_title=assignment.title if assignment else None,
         )
         logger.info(
@@ -212,117 +251,196 @@ class AIService:
         )
 
         try:
-            raw_output = self.llm.chat(
-                messages, temperature=0.4, max_tokens=1024, response_format="json"
+            raw_output = self.llm.generate_json(
+                messages,
+                LLMQuestionsPayload.model_json_schema(),
             )
-        except OllamaUnavailableError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail=_UNAVAILABLE_DETAIL,
-            ) from exc
-        except OllamaModelError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail=str(exc),
-            ) from exc
+            cleaned = self._strip_code_fences(raw_output)
+            payload = LLMQuestionsPayload.model_validate_json(cleaned)
+        except (LLMError, ValidationError) as exc:
+            logger.warning(
+                "AI question generation fallback reason=%s prompt_version=%s model=%s",
+                type(exc).__name__,
+                PROMPT_VERSION,
+                self.llm.model,
+            )
+            return self._build_fallback_response(data, resolved_language)
 
-        questions = self._parse_generated_questions(
-            raw_output,
-            limit=data.count,
-            default_type=data.question_type,
-        )
-        if not questions:
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="AI сұрақтарды құрастыра алмады",
+        if not payload.questions:
+            logger.warning(
+                "AI question generation fallback reason=empty_questions "
+                "prompt_version=%s model=%s",
+                PROMPT_VERSION,
+                self.llm.model,
             )
+            return self._build_fallback_response(data, resolved_language)
 
         return QuestionGenerateResponse(
             model=self.llm.model,
             prompt_version=PROMPT_VERSION,
             language=resolved_language,
-            questions=questions,
+            source="ai",
+            warning=None,
+            questions=payload.questions[: data.count],
         )
 
     @staticmethod
-    def _parse_correct_index(item: dict, options: list[str]) -> int | None:
-        raw_index = item.get("correct_index")
-        if isinstance(raw_index, int) and not isinstance(raw_index, bool):
-            if 0 <= raw_index < len(options):
-                return raw_index
-        elif isinstance(raw_index, str) and raw_index.isdigit():
-            idx = int(raw_index)
-            if 0 <= idx < len(options):
-                return idx
-
-        correct_answer = item.get("correct_answer")
-        if isinstance(correct_answer, str) and correct_answer.strip() in options:
-            return options.index(correct_answer.strip())
-        return None
-
-    @classmethod
-    def _parse_generated_questions(
-        cls,
-        raw_output: str,
-        *,
-        limit: int,
-        default_type: str = "quiz",
-    ) -> list[GeneratedQuestion]:
+    def _strip_code_fences(raw_output: str) -> str:
         cleaned = raw_output.strip()
         if cleaned.startswith("```"):
             cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
             cleaned = re.sub(r"\s*```$", "", cleaned)
+        return cleaned
 
-        try:
-            parsed = json.loads(cleaned)
-        except json.JSONDecodeError:
-            parsed = None
+    @classmethod
+    def _build_fallback_response(
+        cls,
+        data: QuestionGenerateRequest,
+        language: LanguageCode,
+    ) -> QuestionGenerateResponse:
+        warning_map = {
+            "kk": _FALLBACK_WARNING_KZ,
+            "ru": _FALLBACK_WARNING_RU,
+            "en": _FALLBACK_WARNING_EN,
+        }
+        questions = cls._build_fallback_questions(
+            data.lesson_text,
+            count=data.count,
+            language=language,
+            question_type=data.question_type,
+        )
+        return QuestionGenerateResponse(
+            model="rule-based-fallback",
+            prompt_version=PROMPT_VERSION,
+            language=language,
+            source="fallback",
+            warning=warning_map[language],
+            questions=questions,
+        )
 
-        items: list[object] = []
-        if isinstance(parsed, dict) and isinstance(parsed.get("questions"), list):
-            items = parsed["questions"]
-        elif isinstance(parsed, list):
-            items = parsed
+    @classmethod
+    def _build_fallback_questions(
+        cls,
+        lesson_text: str,
+        *,
+        count: int,
+        language: LanguageCode,
+        question_type: str,
+    ) -> list[GeneratedQuestion]:
+        sentences = [
+            s.strip()
+            for s in re.split(r"(?<=[.!?])\s+|\n+", lesson_text.strip())
+            if len(s.strip()) >= 12
+        ]
+        if not sentences:
+            sentences = [lesson_text.strip()[:160]]
 
         questions: list[GeneratedQuestion] = []
-        for item in items:
-            if isinstance(item, str) and item.strip():
-                questions.append(
-                    GeneratedQuestion(question=item.strip(), question_type=default_type)
+        for idx in range(count):
+            sentence = sentences[idx % len(sentences)]
+            questions.append(
+                cls._sentence_to_question(
+                    sentence,
+                    language=language,
+                    question_type=question_type,
                 )
-            elif isinstance(item, dict):
-                text = str(item.get("question", "")).strip()
-                if not text:
-                    continue
-                q_type = str(item.get("question_type", default_type)).strip()
-                q_type = q_type or default_type
+            )
+        return questions
 
-                raw_options = item.get("options")
-                options: list[str] = []
-                if isinstance(raw_options, list):
+    @staticmethod
+    def _sentence_to_question(
+        sentence: str,
+        *,
+        language: LanguageCode,
+        question_type: str,
+    ) -> GeneratedQuestion:
+        snippet = sentence[:140].rstrip(" .")
+        match = re.match(r"^([^—:-]{2,60})\s*[—:-]\s*(.+)$", snippet)
+
+        if question_type == "quiz":
+            if match:
+                term = match.group(1).strip()
+                definition = match.group(2).strip()
+                if language == "ru":
+                    q_text = f"Что согласно материалу урока означает «{term}»?"
                     options = [
-                        str(opt).strip() for opt in raw_options if str(opt).strip()
-                    ][:4]
+                        definition,
+                        f"{term} не используется в рамках данного урока",
+                        f"{term} является устаревшим аппаратным интерфейсом",
+                        f"{term} заменяет операционную систему целиком",
+                    ]
+                    hint = f"Проверьте определение «{term}» в тексте урока."
+                elif language == "kk":
+                    q_text = f"Сабақ мәтіні бойынша «{term}» деген не?"
+                    options = [
+                        definition,
+                        f"«{term}» осы сабақта мүлде қолданылмайды",
+                        f"«{term}» тек аппараттық құрылғыны білдіреді",
+                        f"«{term}» операциялық жүйені толық алмастырады",
+                    ]
+                    hint = f"Сабақ мәтініндегі «{term}» анықтамасын қараңыз."
+                else:
+                    q_text = f"According to the lesson text, what is '{term}'?"
+                    options = [
+                        definition,
+                        f"'{term}' is unrelated to the lesson topic",
+                        f"'{term}' is strictly a physical hardware cable",
+                        f"'{term}' replaces the entire operating system",
+                    ]
+                    hint = f"Check the definition of '{term}' in the lesson text."
+            else:
+                if language == "ru":
+                    q_text = "Какое утверждение соответствует тексту урока?"
+                    options = [
+                        snippet,
+                        "В материале урока утверждается противоположное",
+                        "Данная тема не рассматривается в тексте урока",
+                        "Описанный механизм полностью запрещён к применению",
+                    ]
+                    hint = "Сверьте варианты с исходным текстом урока."
+                elif language == "kk":
+                    q_text = "Төмендегі тұжырымдардың қайсысы сабақ мәтініне сай?"
+                    options = [
+                        snippet,
+                        "Сабақ мәтінінде бұған қарама-қарсы пікір айтылған",
+                        "Бұл тақырып сабақ материалында мүлде қарастырылмайды",
+                        "Сипатталған тәсілді қолдануға толық тыйым салынған",
+                    ]
+                    hint = "Нұсқаларды сабақтың бастапқы мәтінімен салыстырыңыз."
+                else:
+                    q_text = "Which statement matches the lesson material?"
+                    options = [
+                        snippet,
+                        "The lesson text states the exact opposite",
+                        "This topic is not mentioned in the lesson material",
+                        "The described approach is strictly forbidden",
+                    ]
+                    hint = "Compare the options against the lesson text."
 
-                correct_index = cls._parse_correct_index(item, options)
-                raw_hint = item.get("hint")
-                hint = str(raw_hint).strip() if raw_hint else None
-                questions.append(
-                    GeneratedQuestion(
-                        question=text,
-                        question_type=q_type,
-                        options=options,
-                        correct_index=correct_index,
-                        hint=hint,
-                    )
-                )
+            return GeneratedQuestion(
+                question=q_text,
+                question_type="quiz",
+                options=options,
+                correct_index=0,
+                hint=hint,
+            )
 
-        if not questions:
-            for line in cleaned.splitlines():
-                text = re.sub(r"^\s*\d+[.)]\s*", "", line).strip(" -*\t")
-                if len(text) >= 5:
-                    questions.append(
-                        GeneratedQuestion(question=text, question_type=default_type)
-                    )
+        if language == "ru":
+            q_text = f"Объясните своими словами утверждение из урока: «{snippet}»."
+            hint = "Опирайтесь на факты из предоставленного фрагмента."
+        elif language == "kk":
+            q_text = (
+                f"Сабақтағы мына тұжырымды өз сөзіңізбен түсіндіріңіз: «{snippet}»."
+            )
+            hint = "Берілген мәтін үзіндісіндегі фактілерге сүйеніңіз."
+        else:
+            q_text = f"Explain in your own words: '{snippet}'."
+            hint = "Base your answer on the provided lesson excerpt."
 
-        return questions[:limit]
+        return GeneratedQuestion(
+            question=q_text,
+            question_type="open",
+            options=[],
+            correct_index=None,
+            hint=hint,
+        )

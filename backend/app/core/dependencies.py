@@ -14,8 +14,10 @@ from app.core.security import (
     KeycloakVerifier,
     identity_from_claims,
 )
+from app.llm import OllamaClient, get_llm_client
 from app.models.user import User
 from app.repositories.user_repository import UserRepository
+from app.services.ai_service import AIService
 
 logger = logging.getLogger(__name__)
 oauth2_scheme = OAuth2AuthorizationCodeBearer(
@@ -89,3 +91,11 @@ def require_roles(*roles: str) -> Callable[[User], User]:
         return current_user
 
     return role_checker
+
+
+def get_ai_service(
+    db: Session = Depends(get_db),
+    llm: OllamaClient = Depends(get_llm_client),
+) -> AIService:
+    """AIService данасын DI арқылы құру."""
+    return AIService(db=db, llm=llm)

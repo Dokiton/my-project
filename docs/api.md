@@ -23,8 +23,10 @@
 | GET | /api/v1/assignments/{id}/submissions | teacher | Тапсырма бойынша барлық студенттердің шешімдерін көру | US-2.1 | submissions |
 | PATCH | /api/v1/submissions/{id}/grade | teacher | Студент жұмысын бағалау және кері байланыс қалдыру | US-2.1 | submissions |
 | POST | /api/v1/ai/hints | student | Кодтағы қате бойынша AI-дан нұсқаулық (hint) алу | US-1.2 | ai_hints |
+| POST | /api/v1/ai/hints/stream | student | Ағындық (SSE) режимде AI нұсқаулығын алу | US-1.2 | ai_hints |
 | GET | /api/v1/ai/hints/my | student | Студенттің AI көмекшісінен алған кеңестер тарихын көру | US-1.2 | ai_hints |
-| POST | /api/v1/ai/generate-questions | teacher | Сабақ материалынан AI арқылы сұрақтар үлгілерін алу | US-2.4 | ai_hints |
+| POST | /api/v1/ai/generate-questions | teacher, admin | Сабақ материалынан AI (немесе fallback) арқылы сұрақтар черновигін алу (ДБ-ға сақтамайды) | US-2.4 | - |
+| GET | /api/v1/ai/health | public | Жергілікті Ollama LLM және модель күйін тексеру | - | - |
 | GET | /api/v1/users/me | authenticated | Өз профилінің мәліметтерін көру | - | users |
 | PATCH | /api/v1/users/{id}/role | admin | Пайдаланушыға жаңа рөл тағайындау | US-3.1 | users |
 

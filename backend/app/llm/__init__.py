@@ -6,6 +6,7 @@ from app.llm.client import (
     OllamaError,
     OllamaModelError,
     OllamaUnavailableError,
+    get_llm_client,
     get_ollama_client,
 )
 from app.llm.prompts import (
@@ -34,6 +35,7 @@ __all__ = [
     "build_hint_messages",
     "build_question_generation_messages",
     "detect_prompt_language",
+    "get_llm_client",
     "get_ollama_client",
     "wrap_untrusted_data",
 ]
