@@ -352,3 +352,15 @@ def test_keycloak_config_env_overrides_and_swagger_oauth_pkce():
     docs_html = client.get("/api/docs").text
     assert '"usePkceWithAuthorizationCodeGrant": true' in docs_html
     assert f'"clientId": "{settings.KEYCLOAK_CLIENT_ID}"' in docs_html
+
+
+def test_get_auth_config_returns_public_oidc_settings_without_secret():
+    res = client.get("/api/auth/config")
+    assert res.status_code == 200
+    body = res.json()
+    assert body == {
+        "url": settings.KEYCLOAK_SERVER_URL.rstrip("/"),
+        "realm": settings.KEYCLOAK_REALM,
+        "clientId": settings.KEYCLOAK_CLIENT_ID,
+    }
+    assert "secret" not in str(body).lower()

@@ -4,6 +4,14 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict
 
 
+class AuthConfigRead(BaseModel):
+    """Frontend (Keycloak JS) үшін ашық OIDC конфигурациясы (құпиясыз)."""
+
+    url: str
+    realm: str
+    clientId: str
+
+
 class UserRead(BaseModel):
     """Пайдаланушы мәліметтерін оқу схемасы."""
 
